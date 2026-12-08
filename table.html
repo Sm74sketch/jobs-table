@@ -141,7 +141,7 @@
       return;
     }
     if (action === 'due') value = new Date(value + 'T17:00').toISOString();
-    var api = await t.getRestApi();
+    var api = t.getRestApi();
     var token = await api.getToken();
     if (!token) { $('auth').hidden = false; $('status').textContent = 'Allow bulk editing first.'; return; }
 
@@ -176,13 +176,11 @@
     draw();
   };
   $('auth').onclick = function () {
-    t.getRestApi()
-      .then(function (api) { return api.authorize({ scope: 'read,write' }); })
+    t.getRestApi().authorize({ scope: 'read,write' })
       .then(function () { $('auth').hidden = true; $('status').textContent = 'Ready.'; })
       .catch(function () { $('status').textContent = 'Not authorised. Try again.'; });
   };
-  t.getRestApi()
-    .then(function (api) { return api.isAuthorized(); })
+  t.getRestApi().isAuthorized()
     .then(function (ok) { $('auth').hidden = ok; });
 
   t.render(function () {
