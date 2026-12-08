@@ -1,0 +1,191 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://p.trellocdn.com/power-up.min.css">
+<style>
+  body { margin: 0; padding: 12px; background: #fff; color: #172b4d; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #dfe1e6; }
+  th button, td button { all: unset; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #0c66e4 !important; }
+  td button:hover { text-decoration: underline; }
+  #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  #bar select, #bar input, #bar button { margin: 0; width: auto; }
+</style>
+<div id="bar">
+  <button id="auth" hidden>Allow bulk editing</button>
+  <span id="count">0 selected</span>
+  <select id="action" aria-label="Change">
+    <option value="move">Move to stage</option>
+    <option value="due">Set due date</option>
+    <option value="label">Add label</option>
+    <option value="member">Add member</option>
+    <option value="archive">Archive</option>
+  </select>
+  <select id="choice" aria-label="Value"></select>
+  <input id="date" type="date" aria-label="Due date" hidden>
+  <button id="apply">Apply</button>
+  <span id="status" role="status"></span>
+</div>
+<table>
+  <thead><tr>
+    <th><input type="checkbox" id="all" aria-label="Select all"></th>
+    <th><button id="sort">Job ▲</button></th><th>Stage</th><th>Due</th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<p id="empty" hidden>No cards on this board yet.</p>
+<script src="https://p.trellocdn.com/power-up.min.js"></script>
+<script src="config.js"></script>
+<script>
+  var t = window.TrelloPowerUp.iframe(APP);
+  var jobs = [], stages = {}, ascending = true;
+
+  function compare(a, b) {
+    var aNum = /^\s*#?\d/.test(a.name), bNum = /^\s*#?\d/.test(b.name);
+    if (aNum !== bNum) return aNum ? -1 : 1;   // unnumbered cards stay at the bottom
+    var clean = function (s) { return s.replace(/^\s*#?/, ''); };
+    var order = clean(a.name).localeCompare(clean(b.name), undefined, { numeric: true });
+    return ascending ? order : -order;
+  }
+
+  function cell(row, content) {
+    row.insertCell().append(content);
+  }
+
+  function draw() {
+    var body = document.getElementById('rows');
+    body.textContent = '';
+    jobs.slice().sort(compare).forEach(function (job) {
+      var row = body.insertRow();
+      var link = document.createElement('button');
+      link.textContent = job.name;
+      link.onclick = function () { t.showCard(job.id); };
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = selected.has(job.id);
+      box.setAttribute('aria-label', 'Select ' + job.name);
+      box.onchange = function () {
+        box.checked ? selected.add(job.id) : selected.delete(job.id);
+        update();
+      };
+      cell(row, box);
+      cell(row, link);
+      cell(row, stages[job.idList] || '');
+      cell(row, job.due ? new Date(job.due).toLocaleDateString('en-GB') : '');
+    });
+    document.getElementById('empty').hidden = jobs.length > 0;
+    update();
+  }
+
+  document.getElementById('sort').onclick = function () {
+    ascending = !ascending;
+    this.textContent = ascending ? 'Job ▲' : 'Job ▼';
+    draw();
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var selected = new Set(), board = { labels: [], members: [] }, lists = [], busy = false, armed = false;
+
+  function update() {
+    $('count').textContent = selected.size + ' selected';
+    $('all').checked = jobs.length > 0 && selected.size === jobs.length;
+    armed = false;
+    $('apply').textContent = 'Apply';
+  }
+
+  function fillChoices() {
+    var action = $('action').value, choice = $('choice'), old = choice.value;
+    var items = action === 'move' ? lists : action === 'label' ? board.labels : action === 'member' ? board.members : [];
+    choice.textContent = '';
+    items.forEach(function (item) {
+      choice.add(new Option(item.name || item.fullName || item.color, item.id));
+    });
+    if (items.some(function (i) { return i.id === old; })) choice.value = old;
+    choice.hidden = !items.length;
+    $('date').hidden = action !== 'due';
+    update();
+  }
+
+  // Returns [method, path, params], or null if the card already has it
+  function request(job, action, value) {
+    var has = function (items) { return (items || []).some(function (i) { return i.id === value; }); };
+    var path = '/cards/' + job.id;
+    if (action === 'move') return ['PUT', path, { idList: value }];
+    if (action === 'due') return ['PUT', path, { due: value }];
+    if (action === 'archive') return ['PUT', path, { closed: true }];
+    if (action === 'label') return has(job.labels) ? null : ['POST', path + '/idLabels', { value: value }];
+    return has(job.members) ? null : ['POST', path + '/idMembers', { value: value }];
+  }
+
+  async function apply() {
+    var action = $('action').value;
+    var value = action === 'due' ? $('date').value : $('choice').value;
+    if (busy) return;
+    if (!selected.size || (action !== 'archive' && !value)) {
+      $('status').textContent = 'Select jobs and a value first.';
+      return;
+    }
+    if (action === 'archive' && !armed) {
+      armed = true;
+      $('apply').textContent = 'Confirm: archive ' + selected.size;
+      return;
+    }
+    if (action === 'due') value = new Date(value + 'T17:00').toISOString();
+    var api = await t.getRestApi();
+    var token = await api.getToken();
+    if (!token) { $('auth').hidden = false; $('status').textContent = 'Allow bulk editing first.'; return; }
+
+    busy = true;
+    var targets = jobs.filter(function (j) { return selected.has(j.id); }), done = 0, failed = 0;
+    for (var job of targets) {
+      var req = request(job, action, value);
+      try {
+        if (req) {
+          var query = new URLSearchParams(Object.assign({ key: APP.appKey, token: token }, req[2]));
+          var res = await fetch('https://api.trello.com/1' + req[1] + '?' + query, { method: req[0] });
+          if (!res.ok) throw new Error(res.status);
+          await new Promise(function (r) { setTimeout(r, 120); });   // stay within Trello's rate limit
+        }
+        selected.delete(job.id);
+        done++;
+      } catch (e) {
+        failed++;
+        if (e.message === '401') { await api.clearToken(); $('auth').hidden = false; break; }
+      }
+      $('status').textContent = 'Updating ' + done + ' of ' + targets.length;
+    }
+    busy = false;
+    $('status').textContent = done + ' updated' + (failed ? ', ' + failed + ' failed (still selected)' : '');
+    draw();
+  }
+
+  $('apply').onclick = apply;
+  $('action').onchange = fillChoices;
+  $('all').onchange = function () {
+    selected = new Set(this.checked ? jobs.map(function (j) { return j.id; }) : []);
+    draw();
+  };
+  $('auth').onclick = function () {
+    t.getRestApi()
+      .then(function (api) { return api.authorize({ scope: 'read,write' }); })
+      .then(function () { $('auth').hidden = true; $('status').textContent = 'Ready.'; })
+      .catch(function () { $('status').textContent = 'Not authorised. Try again.'; });
+  };
+  t.getRestApi()
+    .then(function (api) { return api.isAuthorized(); })
+    .then(function (ok) { $('auth').hidden = ok; });
+
+  t.render(function () {
+    return Promise.all([t.cards('id', 'name', 'idList', 'due', 'labels', 'members'), t.lists('id', 'name'), t.board('labels', 'members')])
+      .then(function (result) {
+        jobs = result[0];
+        result[1].forEach(function (list) { stages[list.id] = list.name; });
+        lists = result[1];
+        board = result[2];
+        selected = new Set(jobs.filter(function (j) { return selected.has(j.id); }).map(function (j) { return j.id; }));
+        fillChoices();
+        draw();
+      });
+  });
+</script>
