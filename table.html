@@ -11,6 +11,7 @@
   td button:hover { text-decoration: underline; }
   #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
   #bar select, #bar input, #bar button { margin: 0; width: auto; }
+  [hidden] { display: none !important; }
 </style>
 <div id="bar">
   <button id="auth" hidden>Allow bulk editing</button>
@@ -27,6 +28,7 @@
   <button id="apply">Apply</button>
   <span id="status" role="status"></span>
 </div>
+<p id="error" role="alert"></p>
 <table>
   <thead><tr>
     <th><input type="checkbox" id="all" aria-label="Select all"></th>
@@ -35,6 +37,13 @@
   <tbody id="rows"></tbody>
 </table>
 <p id="empty" hidden>No cards on this board yet.</p>
+<script>
+  function showError(e) {
+    document.getElementById('error').textContent = 'Error: ' + (e && (e.message || e.reason) || e);
+  }
+  window.addEventListener('error', function (e) { showError(e); });
+  window.addEventListener('unhandledrejection', function (e) { showError(e.reason); });
+</script>
 <script src="https://p.trellocdn.com/power-up.min.js"></script>
 <script src="config.js"></script>
 <script>
@@ -177,7 +186,7 @@
     .then(function (ok) { $('auth').hidden = ok; });
 
   t.render(function () {
-    return Promise.all([t.cards('id', 'name', 'idList', 'due', 'labels', 'members'), t.lists('id', 'name'), t.board('labels', 'members')])
+    return Promise.all([t.cards('id', 'name', 'idList', 'due', 'labels', 'members'), t.lists('id', 'name'), t.board('labels', 'members').catch(function (e) { showError(e); return { labels: [], members: [] }; })])
       .then(function (result) {
         jobs = result[0];
         result[1].forEach(function (list) { stages[list.id] = list.name; });
@@ -186,6 +195,7 @@
         selected = new Set(jobs.filter(function (j) { return selected.has(j.id); }).map(function (j) { return j.id; }));
         fillChoices();
         draw();
-      });
+      })
+      .catch(showError);
   });
 </script>
