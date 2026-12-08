@@ -1,21 +1,37 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="https://p.trellocdn.com/power-up.min.css">
 <style>
-  body { margin: 0; padding: 12px; background: #fff; color: #172b4d; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #dfe1e6; }
-  th button, td button { all: unset; cursor: pointer; }
-  button:focus-visible { outline: 2px solid #0c66e4 !important; }
-  td button:hover { text-decoration: underline; }
-  #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
-  #bar select, #bar input, #bar button { margin: 0; width: auto; }
+  * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  body { margin: 0; background: #fff; color: #172033; font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 16px; }
+  input, select, button { font: inherit; color: inherit; }
+  header input, header select, header button { height: 36px; padding: 0 14px; border: 1px solid #dde0e6; border-radius: 18px; background: #fff; }
+  #search { flex: 1; min-width: 220px; border-radius: 10px; }
+  header button { cursor: pointer; font-weight: 600; }
+  header .primary { background: #172033; border-color: #172033; color: #fff; }
+  #bar { background: #eef1fd; border-block: 1px solid #dde0e6; }
+  #error { color: #b3261e; padding: 0 16px; margin: 0; }
+  .wrap { overflow: auto; padding: 0 16px 48px; }
+  table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+  th { position: sticky; top: 0; background: #f4f5f7; color: #626b7d; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
+  th, td { text-align: left; padding: 0 10px; height: 42px; border-bottom: 1px solid #e8eaee; }
+  tbody tr:nth-child(even) { background: #fafbfc; }
+  tbody tr:hover { background: #eef1fd; }
+  th button, td button { border: 0; background: none; padding: 0; cursor: pointer; text-transform: inherit; }
+  td select, td input[type=date] { border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 4px; }
+  td select:hover, td input[type=date]:hover { border-color: #c9ceda; background: #fff; }
+  .chip { display: inline-block; padding: 3px 8px; margin-right: 4px; border-radius: 5px; font-size: 12px; font-weight: 600; }
+  .avatar { display: inline-grid; place-items: center; width: 24px; height: 24px; margin-right: -4px; border: 2px solid #fff; border-radius: 50%; background: #4b57c5; color: #fff; font-size: 10px; font-weight: 700; }
+  footer { position: fixed; inset: auto 0 0; padding: 10px 16px; background: #fff; border-top: 1px solid #e8eaee; color: #626b7d; }
 </style>
-<div id="bar">
-  <button id="auth" hidden>Allow bulk editing</button>
-  <span id="count">0 selected</span>
+<header>
+  <input id="search" type="search" placeholder="Search jobs, stages, labels and people" aria-label="Search">
+  <button id="auth" class="primary" hidden>Allow editing</button>
+</header>
+<header id="bar" hidden>
+  <strong id="count"></strong>
   <select id="action" aria-label="Change">
     <option value="move">Move to stage</option>
     <option value="due">Set due date</option>
@@ -25,98 +41,110 @@
   </select>
   <select id="choice" aria-label="Value"></select>
   <input id="date" type="date" aria-label="Due date" hidden>
-  <button id="apply">Apply</button>
-  <span id="status" role="status"></span>
-</div>
+  <button id="apply" class="primary">Apply</button>
+</header>
 <p id="error" role="alert"></p>
-<table>
-  <thead><tr>
-    <th><input type="checkbox" id="all" aria-label="Select all"></th>
-    <th><button id="sort">Job ▲</button></th><th>Stage</th><th>Due</th>
-  </tr></thead>
-  <tbody id="rows"></tbody>
-</table>
-<p id="empty" hidden>No cards on this board yet.</p>
-<script>
-  function showError(e) {
-    document.getElementById('error').textContent = 'Error: ' + (e && (e.message || e.reason) || e);
-  }
-  window.addEventListener('error', function (e) { showError(e); });
-  window.addEventListener('unhandledrejection', function (e) { showError(e.reason); });
-</script>
+<div class="wrap">
+  <table>
+    <thead><tr>
+      <th><input type="checkbox" id="all" aria-label="Select all"></th>
+      <th><button id="sort">Job ▲</button></th><th>Stage</th><th>Labels</th><th>Members</th><th>Due</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<footer id="status" role="status">Loading jobs…</footer>
 <script src="https://p.trellocdn.com/power-up.min.js"></script>
 <script src="config.js"></script>
 <script>
   var t = window.TrelloPowerUp.iframe(APP);
-  var jobs = [], stages = {}, ascending = true;
+  var $ = function (id) { return document.getElementById(id); };
+  var jobs = [], lists = [], board = { labels: [], members: [] };
+  var selected = new Set(), ascending = true, busy = false, armed = false;
+  var COLOURS = { green: '#7ad3a0', yellow: '#f2d15c', orange: '#f7a869', red: '#ee7d72', purple: '#a594ee',
+    blue: '#74a5f7', sky: '#84c5e0', lime: '#b3d96b', pink: '#ee9ac6', black: '#aab2c0' };
 
-  function compare(a, b) {
-    var aNum = /^\s*#?\d/.test(a.name), bNum = /^\s*#?\d/.test(b.name);
-    if (aNum !== bNum) return aNum ? -1 : 1;   // unnumbered cards stay at the bottom
-    var clean = function (s) { return s.replace(/^\s*#?/, ''); };
-    var order = clean(a.name).localeCompare(clean(b.name), undefined, { numeric: true });
-    return ascending ? order : -order;
+  function showError(e) { $('error').textContent = 'Error: ' + (e && e.message || e); }
+  window.addEventListener('unhandledrejection', function (e) { showError(e.reason); });
+
+  function el(tag, props) { return Object.assign(document.createElement(tag), props); }
+  function nameOf(i) { return i.name || i.fullName || i.color || ''; }
+
+  function visible() {
+    var q = $('search').value.trim().toLowerCase();
+    return jobs.filter(function (j) {
+      var stage = lists.find(function (l) { return l.id === j.idList; });
+      var text = [j.name, stage && stage.name].concat((j.labels || []).map(nameOf), (j.members || []).map(nameOf));
+      return text.join(' ').toLowerCase().includes(q);
+    }).sort(function (a, b) {
+      var an = /^\s*#?\d/.test(a.name), bn = /^\s*#?\d/.test(b.name);
+      if (an !== bn) return an ? -1 : 1;
+      var order = a.name.replace(/^\s*#?/, '').localeCompare(b.name.replace(/^\s*#?/, ''), undefined, { numeric: true });
+      return ascending ? order : -order;
+    });
   }
 
-  function cell(row, content) {
-    row.insertCell().append(content);
+  function update() {
+    var shown = visible();
+    $('bar').hidden = !selected.size;
+    $('count').textContent = selected.size + ' selected';
+    $('all').checked = shown.length > 0 && shown.every(function (j) { return selected.has(j.id); });
+    armed = false;
+    $('apply').textContent = 'Apply';
+    $('status').textContent = shown.length + ' of ' + jobs.length + ' jobs. Tick jobs to change them together.';
   }
 
   function draw() {
-    var body = document.getElementById('rows');
-    body.textContent = '';
-    jobs.slice().sort(compare).forEach(function (job) {
-      var row = body.insertRow();
-      var link = document.createElement('button');
-      link.textContent = job.name;
-      link.onclick = function () { t.showCard(job.id); };
-      var box = document.createElement('input');
-      box.type = 'checkbox';
-      box.checked = selected.has(job.id);
-      box.setAttribute('aria-label', 'Select ' + job.name);
-      box.onchange = function () {
-        box.checked ? selected.add(job.id) : selected.delete(job.id);
-        update();
+    $('rows').textContent = '';
+    visible().forEach(function (job) {
+      var row = $('rows').insertRow();
+      var add = function () { var c = row.insertCell(); c.append.apply(c, arguments); };
+
+      var box = el('input', { type: 'checkbox', checked: selected.has(job.id), ariaLabel: 'Select ' + job.name });
+      box.onchange = function () { box.checked ? selected.add(job.id) : selected.delete(job.id); update(); };
+      add(box);
+      add(el('button', { textContent: job.name, onclick: function () { t.showCard(job.id); } }));
+
+      var stage = el('select', { ariaLabel: 'Stage' });
+      lists.forEach(function (l) { stage.add(new Option(l.name, l.id)); });
+      stage.value = job.idList;
+      stage.onchange = function () { change([job], 'move', stage.value); };
+      add(stage);
+
+      add.apply(null, (job.labels || []).map(function (l) {
+        var chip = el('span', { className: 'chip', textContent: l.name || l.color });
+        chip.style.background = COLOURS[String(l.color).split('_')[0]] || '#dde0e6';
+        return chip;
+      }));
+      add.apply(null, (job.members || []).map(function (m) {
+        var initials = (m.fullName || '?').split(/\s+/).map(function (w) { return w[0]; }).join('').slice(0, 2).toUpperCase();
+        return el('span', { className: 'avatar', textContent: initials, title: m.fullName });
+      }));
+
+      var due = el('input', { type: 'date', ariaLabel: 'Due date' });
+      var old = job.due ? new Date(job.due) : null;
+      if (old) due.value = old.toLocaleDateString('en-CA');
+      due.onchange = function () {
+        if (due.value && due.value < '2000') return;   // still typing the year
+        var time = old ? old.toTimeString().slice(0, 5) : '17:00';
+        change([job], 'due', due.value ? new Date(due.value + 'T' + time).toISOString() : 'null');
       };
-      cell(row, box);
-      cell(row, link);
-      cell(row, stages[job.idList] || '');
-      cell(row, job.due ? new Date(job.due).toLocaleDateString('en-GB') : '');
+      add(due);
     });
-    document.getElementById('empty').hidden = jobs.length > 0;
     update();
-  }
-
-  document.getElementById('sort').onclick = function () {
-    ascending = !ascending;
-    this.textContent = ascending ? 'Job ▲' : 'Job ▼';
-    draw();
-  };
-
-  var $ = function (id) { return document.getElementById(id); };
-  var selected = new Set(), board = { labels: [], members: [] }, lists = [], busy = false, armed = false;
-
-  function update() {
-    $('count').textContent = selected.size + ' selected';
-    $('all').checked = jobs.length > 0 && selected.size === jobs.length;
-    armed = false;
-    $('apply').textContent = 'Apply';
   }
 
   function fillChoices() {
     var action = $('action').value, choice = $('choice'), old = choice.value;
     var items = action === 'move' ? lists : action === 'label' ? board.labels : action === 'member' ? board.members : [];
     choice.textContent = '';
-    items.forEach(function (item) {
-      choice.add(new Option(item.name || item.fullName || item.color, item.id));
-    });
+    items.forEach(function (i) { choice.add(new Option(nameOf(i), i.id)); });
     if (items.some(function (i) { return i.id === old; })) choice.value = old;
     choice.hidden = !items.length;
     $('date').hidden = action !== 'due';
     update();
   }
 
-  // Returns [method, path, params], or null if the card already has it
   function request(job, action, value) {
     var has = function (items) { return (items || []).some(function (i) { return i.id === value; }); };
     var path = '/cards/' + job.id;
@@ -127,26 +155,23 @@
     return has(job.members) ? null : ['POST', path + '/idMembers', { value: value }];
   }
 
-  async function apply() {
-    var action = $('action').value;
-    var value = action === 'due' ? $('date').value : $('choice').value;
-    if (busy) return;
-    if (!selected.size || (action !== 'archive' && !value)) {
-      $('status').textContent = 'Select jobs and a value first.';
-      return;
-    }
-    if (action === 'archive' && !armed) {
-      armed = true;
-      $('apply').textContent = 'Confirm: archive ' + selected.size;
-      return;
-    }
-    if (action === 'due') value = new Date(value + 'T17:00').toISOString();
+  // Keep the table in step with what was just saved
+  function applyLocally(job, action, value) {
+    var found = function (items) { return items.find(function (i) { return i.id === value; }); };
+    if (action === 'move') job.idList = value;
+    if (action === 'due') job.due = value === 'null' ? null : value;
+    if (action === 'archive') jobs = jobs.filter(function (j) { return j !== job; });
+    if (action === 'label') job.labels = (job.labels || []).concat(found(board.labels));
+    if (action === 'member') job.members = (job.members || []).concat(found(board.members));
+  }
+
+  async function change(targets, action, value) {
+    if (busy) return draw();
     var api = t.getRestApi();
     var token = await api.getToken();
-    if (!token) { $('auth').hidden = false; $('status').textContent = 'Allow bulk editing first.'; return; }
-
+    if (!token) { $('auth').hidden = false; draw(); $('status').textContent = 'Click Allow editing first.'; return; }
     busy = true;
-    var targets = jobs.filter(function (j) { return selected.has(j.id); }), done = 0, failed = 0;
+    var done = 0, failed = 0;
     for (var job of targets) {
       var req = request(job, action, value);
       try {
@@ -154,7 +179,8 @@
           var query = new URLSearchParams(Object.assign({ key: APP.appKey, token: token }, req[2]));
           var res = await fetch('https://api.trello.com/1' + req[1] + '?' + query, { method: req[0] });
           if (!res.ok) throw new Error(res.status);
-          await new Promise(function (r) { setTimeout(r, 120); });   // stay within Trello's rate limit
+          applyLocally(job, action, value);
+          await new Promise(function (r) { setTimeout(r, 120); });
         }
         selected.delete(job.id);
         done++;
@@ -162,32 +188,51 @@
         failed++;
         if (e.message === '401') { await api.clearToken(); $('auth').hidden = false; break; }
       }
-      $('status').textContent = 'Updating ' + done + ' of ' + targets.length;
+      $('status').textContent = 'Saving ' + done + ' of ' + targets.length;
     }
     busy = false;
-    $('status').textContent = done + ' updated' + (failed ? ', ' + failed + ' failed (still selected)' : '');
     draw();
+    $('status').textContent = done + ' saved' + (failed ? ', ' + failed + ' failed' : '');
   }
 
-  $('apply').onclick = apply;
+  $('apply').onclick = function () {
+    var action = $('action').value;
+    var value = action === 'due' ? $('date').value : $('choice').value;
+    if (action !== 'archive' && !value) { $('status').textContent = 'Choose a value first.'; return; }
+    if (action === 'archive' && !armed) {
+      armed = true;
+      this.textContent = 'Confirm: archive ' + selected.size;
+      return;
+    }
+    if (action === 'due') value = new Date(value + 'T17:00').toISOString();
+    change(jobs.filter(function (j) { return selected.has(j.id); }), action, value);
+  };
   $('action').onchange = fillChoices;
+  $('search').oninput = function () {
+    var shown = new Set(visible().map(function (j) { return j.id; }));
+    selected.forEach(function (id) { if (!shown.has(id)) selected.delete(id); });   // never change hidden jobs
+    draw();
+  };
   $('all').onchange = function () {
-    selected = new Set(this.checked ? jobs.map(function (j) { return j.id; }) : []);
+    selected = new Set(this.checked ? visible().map(function (j) { return j.id; }) : []);
+    draw();
+  };
+  $('sort').onclick = function () {
+    ascending = !ascending;
+    this.textContent = ascending ? 'Job ▲' : 'Job ▼';
     draw();
   };
   $('auth').onclick = function () {
     t.getRestApi().authorize({ scope: 'read,write' })
-      .then(function () { $('auth').hidden = true; $('status').textContent = 'Ready.'; })
-      .catch(function () { $('status').textContent = 'Not authorised. Try again.'; });
+      .then(function () { $('auth').hidden = true; })
+      .catch(showError);
   };
-  t.getRestApi().isAuthorized()
-    .then(function (ok) { $('auth').hidden = ok; });
+  t.getRestApi().isAuthorized().then(function (ok) { $('auth').hidden = ok; });
 
   t.render(function () {
-    return Promise.all([t.cards('id', 'name', 'idList', 'due', 'labels', 'members'), t.lists('id', 'name'), t.board('labels', 'members').catch(function (e) { showError(e); return { labels: [], members: [] }; })])
+    return Promise.all([t.cards('id', 'name', 'idList', 'due', 'labels', 'members'), t.lists('id', 'name'), t.board('labels', 'members')])
       .then(function (result) {
         jobs = result[0];
-        result[1].forEach(function (list) { stages[list.id] = list.name; });
         lists = result[1];
         board = result[2];
         selected = new Set(jobs.filter(function (j) { return selected.has(j.id); }).map(function (j) { return j.id; }));
