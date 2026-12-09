@@ -4,7 +4,8 @@
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; background: #fff; color: #172033; font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body { margin: 0; padding: 20px; height: 100vh; background: #3b5bdb; color: #172033; font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .panel { display: flex; flex-direction: column; height: 100%; overflow: hidden; background: #fff; border-radius: 16px; box-shadow: 0 10px 30px rgba(10, 20, 80, .35); }
   header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 16px; }
   input, select, button { font: inherit; color: inherit; }
   header input, header select, header button { height: 36px; padding: 0 14px; border: 1px solid #dde0e6; border-radius: 18px; background: #fff; }
@@ -13,7 +14,7 @@
   header .primary { background: #172033; border-color: #172033; color: #fff; }
   #bar { background: #eef1fd; border-block: 1px solid #dde0e6; }
   #error { color: #b3261e; padding: 0 16px; margin: 0; }
-  .wrap { overflow: auto; padding: 0 16px 48px; }
+  .wrap { flex: 1; overflow: auto; padding: 0 16px; }
   table { width: 100%; border-collapse: collapse; white-space: nowrap; }
   th { position: sticky; top: 0; background: #f4f5f7; color: #626b7d; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
   th, td { text-align: left; padding: 0 10px; height: 42px; border-bottom: 1px solid #e8eaee; }
@@ -24,8 +25,9 @@
   td select:hover, td input[type=date]:hover { border-color: #c9ceda; background: #fff; }
   .chip { display: inline-block; padding: 3px 8px; margin-right: 4px; border-radius: 5px; font-size: 12px; font-weight: 600; }
   .avatar { display: inline-grid; place-items: center; width: 24px; height: 24px; margin-right: -4px; border: 2px solid #fff; border-radius: 50%; background: #4b57c5; color: #fff; font-size: 10px; font-weight: 700; }
-  footer { position: fixed; inset: auto 0 0; padding: 10px 16px; background: #fff; border-top: 1px solid #e8eaee; color: #626b7d; }
+  footer { padding: 10px 16px; background: #fff; border-top: 1px solid #e8eaee; color: #626b7d; }
 </style>
+<div class="panel">
 <header>
   <input id="search" type="search" placeholder="Search jobs, stages, labels and people" aria-label="Search">
   <button id="auth" class="primary" hidden>Allow editing</button>
@@ -35,6 +37,7 @@
   <select id="action" aria-label="Change">
     <option value="move">Move to stage</option>
     <option value="due">Set due date</option>
+    <option value="start">Set start date</option>
     <option value="label">Add label</option>
     <option value="member">Add member</option>
     <option value="archive">Archive</option>
@@ -48,12 +51,13 @@
   <table>
     <thead><tr>
       <th><input type="checkbox" id="all" aria-label="Select all"></th>
-      <th><button id="sort">Job ▲</button></th><th>Stage</th><th>Labels</th><th>Members</th><th>Due</th>
+      <th><button id="sort">Job ▲</button></th><th>Stage</th><th>Labels</th><th>Start date</th><th>Due</th>
     </tr></thead>
     <tbody id="rows"></tbody>
   </table>
 </div>
 <footer id="status" role="status">Loading jobs…</footer>
+</div>
 <script src="https://p.trellocdn.com/power-up.min.js"></script>
 <script src="config.js"></script>
 <script>
@@ -116,22 +120,22 @@
         chip.style.background = COLOURS[String(l.color).split('_')[0]] || '#dde0e6';
         return chip;
       }));
-      add.apply(null, (job.members || []).map(function (m) {
-        var initials = (m.fullName || '?').split(/\s+/).map(function (w) { return w[0]; }).join('').slice(0, 2).toUpperCase();
-        return el('span', { className: 'avatar', textContent: initials, title: m.fullName });
-      }));
-
-      var due = el('input', { type: 'date', ariaLabel: 'Due date' });
-      var old = job.due ? new Date(job.due) : null;
-      if (old) due.value = old.toLocaleDateString('en-CA');
-      due.onchange = function () {
-        if (due.value && due.value < '2000') return;   // still typing the year
-        var time = old ? old.toTimeString().slice(0, 5) : '17:00';
-        change([job], 'due', due.value ? new Date(due.value + 'T' + time).toISOString() : 'null');
-      };
-      add(due);
+      add(dateInput(job, 'start', 'start'));
+      add(dateInput(job, 'due', 'due'));
     });
     update();
+  }
+
+  function dateInput(job, field, action) {
+    var input = el('input', { type: 'date', ariaLabel: field === 'due' ? 'Due date' : 'Start date' });
+    var old = job[field] ? new Date(job[field]) : null;
+    if (old) input.value = old.toLocaleDateString('en-CA');
+    input.onchange = function () {
+      if (input.value && input.value < '2000') return;   // still typing the year
+      var time = field === 'due' && old ? old.toTimeString().slice(0, 5) : field === 'due' ? '17:00' : '12:00';
+      change([job], action, input.value ? new Date(input.value + 'T' + time).toISOString() : 'null');
+    };
+    return input;
   }
 
   function fillChoices() {
@@ -141,7 +145,7 @@
     items.forEach(function (i) { choice.add(new Option(nameOf(i), i.id)); });
     if (items.some(function (i) { return i.id === old; })) choice.value = old;
     choice.hidden = !items.length;
-    $('date').hidden = action !== 'due';
+    $('date').hidden = action !== 'due' && action !== 'start';
     update();
   }
 
@@ -150,6 +154,7 @@
     var path = '/cards/' + job.id;
     if (action === 'move') return ['PUT', path, { idList: value }];
     if (action === 'due') return ['PUT', path, { due: value }];
+    if (action === 'start') return ['PUT', path, { start: value }];
     if (action === 'archive') return ['PUT', path, { closed: true }];
     if (action === 'label') return has(job.labels) ? null : ['POST', path + '/idLabels', { value: value }];
     return has(job.members) ? null : ['POST', path + '/idMembers', { value: value }];
@@ -159,7 +164,7 @@
   function applyLocally(job, action, value) {
     var found = function (items) { return items.find(function (i) { return i.id === value; }); };
     if (action === 'move') job.idList = value;
-    if (action === 'due') job.due = value === 'null' ? null : value;
+    if (action === 'due' || action === 'start') job[action] = value === 'null' ? null : value;
     if (action === 'archive') jobs = jobs.filter(function (j) { return j !== job; });
     if (action === 'label') job.labels = (job.labels || []).concat(found(board.labels));
     if (action === 'member') job.members = (job.members || []).concat(found(board.members));
@@ -197,14 +202,15 @@
 
   $('apply').onclick = function () {
     var action = $('action').value;
-    var value = action === 'due' ? $('date').value : $('choice').value;
+    var dated = action === 'due' || action === 'start';
+    var value = dated ? $('date').value : $('choice').value;
     if (action !== 'archive' && !value) { $('status').textContent = 'Choose a value first.'; return; }
     if (action === 'archive' && !armed) {
       armed = true;
       this.textContent = 'Confirm: archive ' + selected.size;
       return;
     }
-    if (action === 'due') value = new Date(value + 'T17:00').toISOString();
+    if (dated) value = new Date(value + (action === 'due' ? 'T17:00' : 'T12:00')).toISOString();
     change(jobs.filter(function (j) { return selected.has(j.id); }), action, value);
   };
   $('action').onchange = fillChoices;
@@ -229,16 +235,34 @@
   };
   t.getRestApi().isAuthorized().then(function (ok) { $('auth').hidden = ok; });
 
-  t.render(function () {
-    return Promise.all([t.cards('id', 'name', 'idList', 'due', 'labels', 'members'), t.lists('id', 'name'), t.board('labels', 'members')])
+  // Dates are read straight from Trello when allowed, so they match the card
+  async function syncDates(boardId) {
+    var token = await t.getRestApi().getToken();
+    if (!token || !boardId) return;
+    var query = new URLSearchParams({ fields: 'id,start,due', key: APP.appKey, token: token });
+    var res = await fetch('https://api.trello.com/1/boards/' + boardId + '/cards?' + query);
+    if (!res.ok) return;
+    var dates = {};
+    (await res.json()).forEach(function (c) { dates[c.id] = c; });
+    jobs.forEach(function (j) { if (dates[j.id]) { j.start = dates[j.id].start; j.due = dates[j.id].due; } });
+  }
+
+  function load() {
+    return Promise.all([t.cards('all'), t.lists('id', 'name'), t.board('id', 'labels', 'members')])
       .then(function (result) {
         jobs = result[0];
         lists = result[1];
         board = result[2];
+        return syncDates(board.id).catch(function () {});
+      })
+      .then(function () {
         selected = new Set(jobs.filter(function (j) { return selected.has(j.id); }).map(function (j) { return j.id; }));
         fillChoices();
         draw();
       })
       .catch(showError);
-  });
+  }
+
+  t.render(load);
+  window.addEventListener('focus', function () { if (!busy) load(); });
 </script>
